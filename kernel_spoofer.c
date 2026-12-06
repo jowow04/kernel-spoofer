@@ -7,168 +7,112 @@
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
-#include <linux/list.h>
-#include <linux/kobject.h>
+#include <linux/mm.h>
+#include <linux/sched.h>
+#include <linux/file.h> // Untuk fdget
+#include <asm/cacheflush.h>
+#include <asm/ptrace.h>
 
 extern unsigned long kallsyms_lookup_name(const char *name);
 unsigned long **sys_call_table;
 
 // Pointer fungsi asli
-asmlinkage long (*original_uname)(struct new_utsname __user *name);
-asmlinkage long (*original_openat)(int dfd, const char __user *filename, int flags, umode_t mode);
-asmlinkage long (*original_read)(unsigned int fd, char __user *buf, size_t count);
-asmlinkage long (*original_close)(unsigned int fd);
-asmlinkage long (*original_faccessat)(int dfd, const char __user *filename, int mode, int flags);
+asmlinkage long (*original_read)(const struct pt_regs *regs);
+asmlinkage long (*original_pread64)(const struct pt_regs *regs);
+asmlinkage long (*original_uname)(const struct pt_regs *regs);
 
-// Variabel global
+// Module Parameters
+static int target_uid = -1;
+static char param_brand[32] = "TECNO";
+static char param_model[64] = "TECNO SPARK 10";
+static char param_android[8] = "12";
+static char param_kernel[64] = "4.19.191-perf";
+
+module_param(target_uid, int, 0644);
+module_param_string(brand, param_brand, 32, 0644);
+module_param_string(model, param_model, 64, 0644);
+module_param_string(android, param_android, 8, 0644);
+module_param_string(kernel, param_kernel, 64, 0644);
+
+// Alokasi memori global, hanya diisi 1x saat init
 static char *fake_build_prop = NULL;
-static int fake_fd = -1;
-static int read_offset = 0;
 
-static inline void write_cr0_forced(unsigned long val) {
-    unsigned long __force_order;
-    asm volatile("mov %0, %%cr0" : "+r"(val) : : "memory");
+static void enable_write(void) { set_memory_rw((unsigned long)sys_call_table, 1); }
+static void disable_write(void) { set_memory_ro((unsigned long)sys_call_table, 1); }
+
+// Cek UID (Aman untuk Multithreading)
+static bool is_target_app(void) {
+    return (target_uid != -1 && current_uid().val == target_uid);
 }
-static inline void disable_wp(void) { write_cr0_forced(read_cr0() & (~0x10000)); }
-static inline void enable_wp(void) { write_cr0_forced(read_cr0() | 0x10000); }
 
 // ==========================================
-// FUNGSI PEMBACA PROFIL DARI MANAGER.SH
+// LOGIKA PEMBACAAN (ANTI UNDERFLOW & UAF)
 // ==========================================
-static void load_fake_props(void) {
-    struct file *fp;
-    mm_segment_t fs;
-    loff_t pos = 0;
+static long inject_fake_prop(struct file *file, char __user *buf, size_t count, loff_t offset) {
+    size_t len = strlen(fake_build_prop);
     
-    char s_brand[32] = "TECNO";
-    char s_model[64] = "TECNO SPARK 10";
-    char s_kernel[64] = "4.19.191-perf";
-    char s_android[8] = "12";
-
-    fp = filp_open("/data/local/tmp/spoof_profile.txt", O_RDONLY, 0);
-    if (!IS_ERR(fp)) {
-        char buf[256] = {0};
-        fs = get_fs(); set_fs(KERNEL_DS);
-        // FIX: Kernel 4.4 menggunakan (file, offset, buf, count)
-        kernel_read(fp, pos, buf, sizeof(buf)-1);
-        set_fs(fs); filp_close(fp, NULL);
-        
-        char *token = strsep(&buf, "|");
-        if (token) strncpy(s_brand, token, sizeof(s_brand)-1);
-        token = strsep(&buf, "|");
-        if (token) strncpy(s_model, token, sizeof(s_model)-1);
-        token = strsep(&buf, "|");
-        if (token) strncpy(s_kernel, token, sizeof(s_kernel)-1);
-        token = strsep(&buf, "|");
-        if (token) strncpy(s_android, token, sizeof(s_android)-1);
-    }
-
-    if (fake_build_prop) kfree(fake_build_prop);
-    fake_build_prop = kmalloc(2048, GFP_KERNEL);
+    // FIX BUG 2: Integer Underflow
+    if (offset >= len) return 0; 
     
-    if (fake_build_prop) {
-        memset(fake_build_prop, 0, 2048);
-        snprintf(fake_build_prop, 2048,
-            "ro.product.brand=%s\n"
-            "ro.product.model=%s\n"
-            "ro.build.version.release=%s\n"
-            "ro.build.fingerprint=%s/%s/%s:%s/SP1A.210812.016/123456:user/release-keys\n",
-            s_brand, s_model, s_android, s_brand, s_model, s_model, s_android);
-    }
+    size_t available = len - offset;
+    if (count > available) count = available;
+    
+    if (copy_to_user(buf, fake_build_prop + offset, count)) return -EFAULT;
+    return count;
 }
 
-// ==========================================
-// HOOK 1: UNAME (VERSI KERNEL)
-// ==========================================
-asmlinkage long hooked_uname(struct new_utsname __user *name)
+// HOOK READ (Syscall 63)
+asmlinkage long hooked_read(const struct pt_regs *regs)
 {
-    long ret = original_uname(name);
-    if (ret == 0) {
-        char k_ver[64] = "4.19.191-perf";
-        struct file *fp;
-        mm_segment_t fs;
-        loff_t pos = 0;
-        fp = filp_open("/data/local/tmp/spoof_profile.txt", O_RDONLY, 0);
-        if (!IS_ERR(fp)) {
-            char buf[256] = {0};
-            fs = get_fs(); set_fs(KERNEL_DS);
-            // FIX: Kernel 4.4
-            kernel_read(fp, pos, buf, sizeof(buf)-1);
-            set_fs(fs); filp_close(fp, NULL);
-            char *token = strsep(&buf, "|");
-            token = strsep(&buf, "|");
-            token = strsep(&buf, "|");
-            if (token) strncpy(k_ver, token, sizeof(k_ver)-1);
-        }
-        if (copy_to_user(name->release, k_ver, strlen(k_ver) + 1)) return -EFAULT;
-    }
-    return ret;
-}
+    if (is_target_app() && fake_build_prop != NULL) {
+        unsigned int fd = (unsigned int)regs->regs[0];
+        char __user *buf = (char __user *)regs->regs[1];
+        size_t count = (size_t)regs->regs[2];
 
-// ==========================================
-// HOOK 2: FACCESSAT (SEMBUNYIKAN ROOT)
-// ==========================================
-asmlinkage long hooked_faccessat(int dfd, const char __user *filename, int mode, int flags)
-{
-    char kfilename[256];
-    if (copy_from_user(kfilename, filename, sizeof(kfilename)) == 0) {
-        if (strstr(kfilename, "su") || strstr(kfilename, "magisk") || strstr(kfilename, "ksu")) {
-            return -ENOENT;
-        }
-    }
-    return original_faccessat(dfd, filename, mode, flags);
-}
-
-// ==========================================
-// HOOK 3: OPENAT (MENCEGAT BUKA BUILD.PROP)
-// ==========================================
-asmlinkage long hooked_openat(int dfd, const char __user *filename, int flags, umode_t mode)
-{
-    char kfilename[256];
-    if (copy_from_user(kfilename, filename, sizeof(kfilename)) == 0) {
-        if (strstr(kfilename, "build.prop")) {
-            load_fake_props();
-            long ret = original_openat(dfd, filename, flags, mode);
-            if (ret >= 0) {
-                fake_fd = ret;
-                read_offset = 0;
-            }
+        struct fd f = fdget(fd);
+        if (f.file && strstr(f.file->f_path.dentry->d_name.name, "build.prop")) {
+            loff_t offset = f.file->f_pos;
+            long ret = inject_fake_prop(f.file, buf, count, offset);
+            if (ret > 0) f.file->f_pos += ret;
+            fdput(f);
             return ret;
         }
+        if (f.file) fdput(f);
     }
-    return original_openat(dfd, filename, flags, mode);
+    return original_read(regs);
 }
 
-// ==========================================
-// HOOK 4: READ (SUNTIKKAN DATA PALSU)
-// ==========================================
-asmlinkage long hooked_read(unsigned int fd, char __user *buf, size_t count)
+// HOOK PREAD64 (Syscall 67) - FIX BUG 3
+asmlinkage long hooked_pread64(const struct pt_regs *regs)
 {
-    if (fd == fake_fd && fake_build_prop != NULL) {
-        size_t len = strlen(fake_build_prop);
-        size_t available = len - read_offset;
-        
-        if (available <= 0) return 0;
-        if (count > available) count = available;
-        
-        if (copy_to_user(buf, fake_build_prop + read_offset, count)) return -EFAULT;
-        
-        read_offset += count;
-        return count;
+    if (is_target_app() && fake_build_prop != NULL) {
+        unsigned int fd = (unsigned int)regs->regs[0];
+        char __user *buf = (char __user *)regs->regs[1];
+        size_t count = (size_t)regs->regs[2];
+        loff_t offset = (loff_t)regs->regs[3]; // Posisi baca spesifik
+
+        struct fd f = fdget(fd);
+        if (f.file && strstr(f.file->f_path.dentry->d_name.name, "build.prop")) {
+            long ret = inject_fake_prop(f.file, buf, count, offset);
+            fdput(f);
+            return ret;
+        }
+        if (f.file) fdput(f);
     }
-    return original_read(fd, buf, count);
+    return original_pread64(regs);
 }
 
-// ==========================================
-// HOOK 5: CLOSE (RESET FD)
-// ==========================================
-asmlinkage long hooked_close(unsigned int fd)
+// HOOK UNAME (Syscall 160)
+asmlinkage long hooked_uname(const struct pt_regs *regs)
 {
-    if (fd == fake_fd) {
-        fake_fd = -1;
-        read_offset = 0;
+    long ret = original_uname(regs);
+    if (ret == 0 && is_target_app()) {
+        struct new_utsname __user *name = (struct new_utsname __user *)regs->regs[0];
+        if (copy_to_user(name->release, param_kernel, strlen(param_kernel) + 1)) {
+            return -EFAULT;
+        }
     }
-    return original_close(fd);
+    return ret;
 }
 
 static int __init kernel_spoofer_init(void)
@@ -176,41 +120,44 @@ static int __init kernel_spoofer_init(void)
     sys_call_table = (unsigned long **)kallsyms_lookup_name("sys_call_table");
     if (!sys_call_table) return -EINVAL;
     
-    // Sembunyikan modul (Comment ini jika error saat compile)
-    // list_del(&THIS_MODULE->list);
-    // kobject_del(&THIS_MODULE->mkobj.kobj);
+    // FIX BUG 1: Generate data HANYA SEKALI di sini (No UAF)
+    fake_build_prop = kmalloc(2048, GFP_KERNEL);
+    if (fake_build_prop) {
+        memset(fake_build_prop, 0, 2048);
+        snprintf(fake_build_prop, 2048,
+            "ro.product.brand=%s\n"
+            "ro.product.model=%s\n"
+            "ro.product.manufacturer=%s\n"
+            "ro.build.version.release=%s\n"
+            "ro.build.fingerprint=%s/%s/%s:%s/SP1A.210812.016/123456:user/release-keys\n",
+            param_brand, param_model, param_brand, param_android, 
+            param_brand, param_model, param_model, param_android);
+    }
     
-    disable_wp();
-    original_faccessat = (void *)sys_call_table[48];
-    sys_call_table[48] = (unsigned long *)hooked_faccessat;
-    
-    original_openat = (void *)sys_call_table[56];
-    sys_call_table[56] = (unsigned long *)hooked_openat;
-    
-    original_close = (void *)sys_call_table[57];
-    sys_call_table[57] = (unsigned long *)hooked_close;
-    
+    enable_write();
+    // arm64 syscall: read=63, pread64=67, uname=160
     original_read = (void *)sys_call_table[63];
     sys_call_table[63] = (unsigned long *)hooked_read;
     
+    original_pread64 = (void *)sys_call_table[67];
+    sys_call_table[67] = (unsigned long *)hooked_pread64;
+    
     original_uname = (void *)sys_call_table[160];
     sys_call_table[160] = (unsigned long *)hooked_uname;
-    enable_wp();
+    disable_write();
     
     return 0;
 }
 
 static void __exit kernel_spoofer_exit(void)
 {
-    disable_wp();
+    enable_write();
     if (sys_call_table) {
-        if (original_faccessat) sys_call_table[48] = (unsigned long *)original_faccessat;
-        if (original_openat) sys_call_table[56] = (unsigned long *)original_openat;
-        if (original_close) sys_call_table[57] = (unsigned long *)original_close;
         if (original_read) sys_call_table[63] = (unsigned long *)original_read;
+        if (original_pread64) sys_call_table[67] = (unsigned long *)original_pread64;
         if (original_uname) sys_call_table[160] = (unsigned long *)original_uname;
     }
-    enable_wp();
+    disable_write();
     if (fake_build_prop) kfree(fake_build_prop);
 }
 
