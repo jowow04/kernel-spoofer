@@ -23,7 +23,7 @@ asmlinkage long (*original_faccessat)(int dfd, const char __user *filename, int 
 // Variabel global
 static char *fake_build_prop = NULL;
 static int fake_fd = -1;
-static int read_offset = 0; // Untuk melacak posisi baca file
+static int read_offset = 0;
 
 static inline void write_cr0_forced(unsigned long val) {
     unsigned long __force_order;
@@ -49,7 +49,8 @@ static void load_fake_props(void) {
     if (!IS_ERR(fp)) {
         char buf[256] = {0};
         fs = get_fs(); set_fs(KERNEL_DS);
-        kernel_read(fp, buf, sizeof(buf)-1, &pos);
+        // FIX: Kernel 4.4 menggunakan (file, offset, buf, count)
+        kernel_read(fp, pos, buf, sizeof(buf)-1);
         set_fs(fs); filp_close(fp, NULL);
         
         char *token = strsep(&buf, "|");
@@ -91,7 +92,8 @@ asmlinkage long hooked_uname(struct new_utsname __user *name)
         if (!IS_ERR(fp)) {
             char buf[256] = {0};
             fs = get_fs(); set_fs(KERNEL_DS);
-            kernel_read(fp, buf, sizeof(buf)-1, &pos);
+            // FIX: Kernel 4.4
+            kernel_read(fp, pos, buf, sizeof(buf)-1);
             set_fs(fs); filp_close(fp, NULL);
             char *token = strsep(&buf, "|");
             token = strsep(&buf, "|");
@@ -110,7 +112,6 @@ asmlinkage long hooked_faccessat(int dfd, const char __user *filename, int mode,
 {
     char kfilename[256];
     if (copy_from_user(kfilename, filename, sizeof(kfilename)) == 0) {
-        // Jika mencari file root, pura-pura tidak ada (File Not Found)
         if (strstr(kfilename, "su") || strstr(kfilename, "magisk") || strstr(kfilename, "ksu")) {
             return -ENOENT;
         }
@@ -130,7 +131,7 @@ asmlinkage long hooked_openat(int dfd, const char __user *filename, int flags, u
             long ret = original_openat(dfd, filename, flags, mode);
             if (ret >= 0) {
                 fake_fd = ret;
-                read_offset = 0; // Reset posisi baca
+                read_offset = 0;
             }
             return ret;
         }
@@ -147,8 +148,7 @@ asmlinkage long hooked_read(unsigned int fd, char __user *buf, size_t count)
         size_t len = strlen(fake_build_prop);
         size_t available = len - read_offset;
         
-        if (available <= 0) return 0; // EOF (End of File)
-        
+        if (available <= 0) return 0;
         if (count > available) count = available;
         
         if (copy_to_user(buf, fake_build_prop + read_offset, count)) return -EFAULT;
@@ -171,26 +171,16 @@ asmlinkage long hooked_close(unsigned int fd)
     return original_close(fd);
 }
 
-// ==========================================
-// TRIK SILUMAN: SEMBUNYIKAN MODUL INI
-// ==========================================
-static void hide_module(void) {
-    // Hapus dari daftar /proc/modules
-    list_del(&THIS_MODULE->list);
-    // Hapus dari /sys/module
-    kobject_del(&THIS_MODULE->mkobj.kobj);
-}
-
 static int __init kernel_spoofer_init(void)
 {
     sys_call_table = (unsigned long **)kallsyms_lookup_name("sys_call_table");
     if (!sys_call_table) return -EINVAL;
     
-    // Sembunyikan modul sebelum melakukan hook
-    hide_module();
+    // Sembunyikan modul (Comment ini jika error saat compile)
+    // list_del(&THIS_MODULE->list);
+    // kobject_del(&THIS_MODULE->mkobj.kobj);
     
     disable_wp();
-    // arm64: faccessat=48, openat=56, close=57, read=63, uname=160
     original_faccessat = (void *)sys_call_table[48];
     sys_call_table[48] = (unsigned long *)hooked_faccessat;
     
@@ -207,8 +197,6 @@ static int __init kernel_spoofer_init(void)
     sys_call_table[160] = (unsigned long *)hooked_uname;
     enable_wp();
     
-    // Hapus log dmesg agar tidak terlihat di Kernel Log
-    printk(KERN_INFO "sys_mon: OK\n"); 
     return 0;
 }
 
