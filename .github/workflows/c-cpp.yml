@@ -33,7 +33,7 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        # 1. Load defconfig
+        # 1. Load defconfig (menggunakan whyred_defconfig jika ada)
         if [ -f "arch/arm64/configs/whyred_defconfig" ]; then
           make whyred_defconfig
         elif [ -f "arch/arm64/configs/sdm660_defconfig" ]; then
@@ -42,11 +42,15 @@ jobs:
           make defconfig
         fi
         
-        # 2. Bypass error LITTLE_CPU_MASK
+        # 2. Pastikan CONFIG_MODULES aktif (kunci untuk membangun modul)
+        sed -i 's/# CONFIG_MODULES is not set/CONFIG_MODULES=y/' .config
+        sed -i 's/CONFIG_MODULE_UNLOAD=n/CONFIG_MODULE_UNLOAD=y/' .config
+        
+        # 3. Bypass error LITTLE_CPU_MASK dengan olddefconfig
         make olddefconfig
         
-        # 3. PERSIAPAN MODUL YANG BENAR (Menggantikan prepare & scripts)
-        make modules_prepare
+        # 4. Bersihkan dan siapkan (menggunakan make modules, bukan modules_prepare)
+        make modules
         
     - name: Build the LKM
       run: |
@@ -55,7 +59,7 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        # Compile modul (.ko)
+        # Compile modul (.ko) kita
         make M=${{ github.workspace }} modules
         
     - name: Upload .ko artifact
