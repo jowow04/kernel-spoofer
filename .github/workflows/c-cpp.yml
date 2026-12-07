@@ -48,12 +48,12 @@ jobs:
         # 3. Bypass error LITTLE_CPU_MASK
         make olddefconfig
         
-        # 4. TAMBAL BUG: Bungkus vdso_prepare dengan ifeq KBUILD_EXTMOD
-        # Ini adalah solusi untuk error 'No rule to make target prepare0'
-        sed -i '/^prepare: vdso_prepare/,/^$/s/^/ifeq ($(KBUILD_EXTMOD),)\n/' arch/arm64/Makefile
-        sed -i '/^vdso_prepare: prepare0/,/^$/s/^/\nendif\n/' arch/arm64/Makefile
+        # 4. TAMBAL BUG (CARA AMAN): Hilangkan ketergantungan VDSO pada prepare0
+        # Ini adalah solusi pasti untuk error "No rule to make target prepare0"
+        sed -i 's/prepare: vdso_prepare/prepare:/' arch/arm64/Makefile
+        sed -i 's/vdso_prepare: prepare0/vdso_prepare:/' arch/arm64/Makefile
         
-        # 5. Siapkan header (ini akan berhasil setelah ditambal)
+        # 5. Siapkan header
         make modules_prepare
         
     - name: Build the LKM
