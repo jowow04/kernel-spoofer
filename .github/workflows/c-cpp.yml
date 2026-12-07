@@ -7,8 +7,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-20.04
-    
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # Batas waktu 30 menit, jika hang akan batal otomatis
+
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -22,9 +23,17 @@ jobs:
       run: |
         git clone --depth=1 https://github.com/user-why-red/android_kernel_xiaomi_sdm660_44.git kernel-source
         
+    - name: Prepare kernel modules
+      run: |
+        # WAJIB: Konfigurasi kernel sebelum compile modul agar tidak hang
+        cd kernel-source
+        make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+        make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare
+        
     - name: Build the LKM
       run: |
-        make KDIR=${{ github.workspace }}/kernel-source ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+        # Compile modul .ko
+        make KDIR=${{ github.workspace }}/kernel-source O=${{ github.workspace }}/kernel-source/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
         
     - name: Upload .ko artifact
       uses: actions/upload-artifact@v4
