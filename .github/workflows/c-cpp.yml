@@ -36,10 +36,10 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
         fi
         
-        # 2. BYPASS ERROR: Isi jawaban kosong untuk pertanyaan LITTLE_CPU_MASK
-        yes "" | make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig
+        # 2. BYPASS ERROR: Isi otomatis pertanyaan LITTLE_CPU_MASK dengan nilai default
+        make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
         
-        # 3. Siapkan file untuk compile modul (Pengganti modules_prepare)
+        # 3. Siapkan file untuk compile modul
         make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- prepare
         make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- scripts
         
