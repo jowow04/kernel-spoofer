@@ -33,7 +33,7 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        # 1. Load defconfig (menggunakan whyred_defconfig jika ada)
+        # 1. Load defconfig
         if [ -f "arch/arm64/configs/whyred_defconfig" ]; then
           make whyred_defconfig
         elif [ -f "arch/arm64/configs/sdm660_defconfig" ]; then
@@ -42,15 +42,19 @@ jobs:
           make defconfig
         fi
         
-        # 2. Pastikan CONFIG_MODULES aktif (kunci untuk membangun modul)
+        # 2. Pastikan CONFIG_MODULES aktif
         sed -i 's/# CONFIG_MODULES is not set/CONFIG_MODULES=y/' .config
-        sed -i 's/CONFIG_MODULE_UNLOAD=n/CONFIG_MODULE_UNLOAD=y/' .config
         
-        # 3. Bypass error LITTLE_CPU_MASK dengan olddefconfig
+        # 3. Bypass error LITTLE_CPU_MASK
         make olddefconfig
         
-        # 4. Bersihkan dan siapkan (menggunakan make modules, bukan modules_prepare)
-        make modules
+        # 4. TAMBAL BUG: Bungkus vdso_prepare dengan ifeq KBUILD_EXTMOD
+        # Ini adalah solusi untuk error 'No rule to make target prepare0'
+        sed -i '/^prepare: vdso_prepare/,/^$/s/^/ifeq ($(KBUILD_EXTMOD),)\n/' arch/arm64/Makefile
+        sed -i '/^vdso_prepare: prepare0/,/^$/s/^/\nendif\n/' arch/arm64/Makefile
+        
+        # 5. Siapkan header (ini akan berhasil setelah ditambal)
+        make modules_prepare
         
     - name: Build the LKM
       run: |
