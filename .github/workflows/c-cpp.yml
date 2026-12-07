@@ -8,7 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30 # Batas waktu 30 menit, jika hang akan batal otomatis
+    timeout-minutes: 30
 
     steps:
     - name: Checkout repository
@@ -23,17 +23,31 @@ jobs:
       run: |
         git clone --depth=1 https://github.com/user-why-red/android_kernel_xiaomi_sdm660_44.git kernel-source
         
-    - name: Prepare kernel modules
+    - name: Prepare kernel configs
       run: |
-        # WAJIB: Konfigurasi kernel sebelum compile modul agar tidak hang
         cd kernel-source
-        make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-        make O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules_prepare
+        
+        # 1. Coba pakai defconfig khusus, kalau tidak ada pakai bawaan
+        if [ -f "arch/arm64/configs/whyred_defconfig" ]; then
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- whyred_defconfig
+        elif [ -f "arch/arm64/configs/sdm660_defconfig" ]; then
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- sdm660_defconfig
+        else
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+        fi
+        
+        # 2. BYPASS ERROR: Isi jawaban kosong untuk pertanyaan LITTLE_CPU_MASK
+        yes "" | make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- oldconfig
+        
+        # 3. Siapkan file untuk compile modul (Pengganti modules_prepare)
+        make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- prepare
+        make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- scripts
         
     - name: Build the LKM
       run: |
-        # Compile modul .ko
-        make KDIR=${{ github.workspace }}/kernel-source O=${{ github.workspace }}/kernel-source/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+        # Masuk ke folder kernel untuk melakukan compile modul (.ko)
+        cd kernel-source
+        make M=${{ github.workspace }} ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
         
     - name: Upload .ko artifact
       uses: actions/upload-artifact@v4
